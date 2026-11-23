@@ -174,7 +174,7 @@ def fetch_codes_from_api() -> list[str]:
 
 
 def fetch_codes_from_scrape() -> list[str]:
-    """Fallback: pull uppercase code-looking tokens from the wosrewards page."""
+    """Fallback: pull code-looking tokens (letters/digits, 6-20 chars) from the wosrewards page."""
     import re
 
     try:
@@ -188,7 +188,7 @@ def fetch_codes_from_scrape() -> list[str]:
         log(f"code source wosrewards.com failed: {exc}")
         return []
     tokens = re.findall(r">([A-Za-z0-9]{6,20})<", html)
-    return [t for t in dict.fromkeys(tokens) if any(ch.isdigit() for ch in t) and t.isalnum()]
+    return [t for t in dict.fromkeys(tokens) if t.isalnum()]
 
 
 def collect_codes(local_file: Path | None) -> list[str]:

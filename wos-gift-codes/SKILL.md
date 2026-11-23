@@ -76,8 +76,10 @@ attention, and it does not repeat the same alert every run.
   `--delay` at 1 s or more.
 - Code lists lag the game: a code can appear in the list hours after players
   see it. Hourly polling shortens the wait; it cannot remove it.
-- The fallback scraper (`wosrewards.com`) only keeps tokens containing a digit,
-  so it misses letter-only codes. The main API is the reliable source.
+- The fallback scraper (`wosrewards.com`) keeps every 6-20 character alphanumeric
+  token on the page, so a few non-code words (e.g. Kingshot, YouTube) are tried
+  once, answered `code not found`, and stored as dead. Letter-only codes such as
+  WORKERSTHANKS are no longer missed. The main API is still the first source.
 - Never put the config in a git repo. `config.json` is in `.gitignore` here.
 
 ## Risks

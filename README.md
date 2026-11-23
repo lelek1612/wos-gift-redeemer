@@ -78,8 +78,10 @@ hermes skills install lelek1612/wos-gift-redeemer/wos-gift-codes
 ## Known limits
 
 - Code lists lag the game. A new code can show up hours after players see it.
-- The fallback scraper (`wosrewards.com`) only keeps tokens with a digit, so it
-  misses letter-only codes. The main API is the reliable source.
+- The fallback scraper (`wosrewards.com`) keeps every 6-20 character alphanumeric
+  token on the page, so a few non-code words (e.g. Kingshot, YouTube) are tried
+  once, answered `code not found`, and stored as dead. Letter-only codes such as
+  WORKERSTHANKS are no longer missed. The main API is still the first source.
 
 ## Disclaimer
 
