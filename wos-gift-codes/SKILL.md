@@ -1,7 +1,7 @@
 ---
 name: wos-gift-codes
 description: Auto-redeem Whiteout Survival gift codes on a quiet cron.
-version: 0.1.0
+version: 0.1.1
 author: lelek1612, Hermes Agent
 license: MIT
 platforms: [linux, macos]
@@ -54,6 +54,25 @@ needs a login.
 - `--retry-dead` retries codes earlier marked expired or exhausted.
 - State (claimed and dead codes) lives in `~/.local/state/wos-gift-redeemer/`.
 
+## Check One Code the User Gives You
+
+1. `terminal`: write the code to a scratch file, one per line, and run
+   `python3 <skill-dir>/scripts/redeemer.py --config ~/.config/wos-gift-redeemer/config.json --codes-file <file> --json`.
+   There is no test-only mode: a valid code is redeemed on the user's account, so say so first.
+2. Report the status from the JSON (`redeemed`, `alreadyClaimed`, or the `failed` reason).
+   If the user did not paste the code, ask for it; do not guess.
+
+## Diagnose "the cron missed a code"
+
+1. `cronjob` `action="list"`: note `last_run_at` of the redeem job.
+2. `terminal`: `curl -s -A wos-gift-redeemer https://whiteoutsurvival.dev/api/gift-codes` and read the code's
+   `dateAdded` (UTC; Poland is UTC+1 in winter).
+3. `dateAdded` later than `last_run_at` means the source lagged or the job ran too early: not a bug.
+   Shorten the schedule instead. The code absent from the API means the source never had it.
+4. API empty (`"codes":[]`) or timing out: the job runs on the fallback scraper only. Check the code with
+   `curl -s -A "Mozilla/5.0" https://www.wosrewards.com | grep -io '>CODE<'`, and read the state file
+   (`~/.local/state/wos-gift-redeemer/state-<playerId>.json`: `claimed` / `dead`) to see whether it was ever tried.
+
 ## Recurring Job (no LLM)
 
 1. `terminal`: copy the wrapper into the profile scripts dir.
@@ -62,6 +81,11 @@ needs a login.
    `script="wos-gift-hourly.py"`, `no_agent=True`, `deliver="origin"`,
    `prompt="redeem WoS gift codes"` (ignored in `no_agent` mode, but required).
 3. `cronjob` `action="list"`: confirm `no_agent: true` and a `next_run_at`.
+
+To answer "is the cron working?": `cronjob` `action="list"` (`enabled`, `last_status`, `last_run_at`,
+`next_run_at`) plus the newest file in `$HERMES_HOME/cron/output/<job_id>/`. A "silent (empty output)" run is the
+normal result when nothing new was redeemed, so the user receives no message that day. After changing the schedule or
+the wrapper name, `cronjob` `action="update"` (`schedule`, `script`) and re-list; do not recreate the job.
 
 The wrapper prints nothing unless a code was redeemed or something needs
 attention, and it does not repeat the same alert every run.
@@ -76,11 +100,18 @@ attention, and it does not repeat the same alert every run.
   `--delay` at 1 s or more.
 - Code lists lag the game: a code can appear in the list hours after players
   see it. Hourly polling shortens the wait; it cannot remove it.
-- The fallback scraper (`wosrewards.com`) keeps every 6-20 character alphanumeric
-  token on the page, so a few non-code words (e.g. Kingshot, YouTube) are tried
-  once, answered `code not found`, and stored as dead. Letter-only codes such as
-  WORKERSTHANKS are no longer missed. The main API is still the first source.
+- The fallback scraper (`wosrewards.com`) keeps every 6-20 character alphanumeric token on the page, so a few
+  non-code words (Kingshot, YouTube, Optional...) are tried once, answered `code not found`, and stored as dead.
+  Letter-only codes such as WORKERSTHANKS are found (until v0.1.1 it required a digit and missed them). The main
+  API (`whiteoutsurvival.dev`) is still the first source, but it sometimes returns `codes: []` or times out.
 - Never put the config in a git repo. `config.json` is in `.gitignore` here.
+- `redeemer.py` logs to stderr; stdout carries only `--json` or `--dry-run` output. The wrapper parses stdout as JSON,
+  so a log line printed to stdout breaks the cron report.
+- Three copies exist: the repo `/home/dev/projects/wos-gift-redeemer` (publishes to
+  github.com/lelek1612/wos-gift-redeemer), the skill under the profile's skills dir (the cron wrapper
+  `wos-gift-hourly.py` finds `redeemer.py` here), and the wrapper in `$HERMES_HOME/scripts/`. After editing the
+  repo, `diff` before copying (a skill's SKILL.md can be ahead of the repo's and a blind `cp` overwrites it), then
+  copy the changed files and re-run the wrapper once (empty output = healthy).
 
 ## Risks
 
