@@ -1,7 +1,7 @@
 ---
 name: wos-gift-codes
 description: Auto-redeem Whiteout Survival gift codes on a quiet cron.
-version: 0.1.1
+version: 0.1.2
 author: lelek1612, Hermes Agent
 license: MIT
 platforms: [linux, macos]
@@ -56,11 +56,15 @@ needs a login.
 
 ## Check One Code the User Gives You
 
-1. `terminal`: write the code to a scratch file, one per line, and run
+0. If the user only asks "was code X activated?", answer read-only first: `grep -i X` the state file
+   (`~/.local/state/wos-gift-redeemer/state-<playerId>.json`, `claimed` / `dead`) and the newest files in
+   `$HERMES_HOME/cron/output/<job_id>/`. Report the result, then ask before redeeming; a question is not a go-ahead.
+1. `terminal`: write the code to a scratch file (under `$TMPDIR`), one per line, and run
    `python3 <skill-dir>/scripts/redeemer.py --config ~/.config/wos-gift-redeemer/config.json --codes-file <file> --json`.
    There is no test-only mode: a valid code is redeemed on the user's account, so say so first.
 2. Report the status from the JSON (`redeemed`, `alreadyClaimed`, or the `failed` reason).
-   If the user did not paste the code, ask for it; do not guess.
+   If the user did not paste the code, ask for it; do not guess. Codes are case-sensitive: pass them exactly as
+   given. A code on the wosrewards page but absent from the state file means the scraper dropped it (see Pitfalls).
 
 ## Diagnose "the cron missed a code"
 
@@ -112,6 +116,12 @@ attention, and it does not repeat the same alert every run.
   `wos-gift-hourly.py` finds `redeemer.py` here), and the wrapper in `$HERMES_HOME/scripts/`. After editing the
   repo, `diff` before copying (a skill's SKILL.md can be ahead of the repo's and a blind `cp` overwrites it), then
   copy the changed files and re-run the wrapper once (empty output = healthy).
+- "Is it on GitHub?" is not answered by `git status` alone: edits made to the installed skill copy never reach the
+  repo. Check three things in `/home/dev/projects/wos-gift-redeemer`: `git status -sb` (clean, `main...origin/main`),
+  `git rev-parse HEAD` equals `git ls-remote origin main`, and `diff -rq <installed-skill-dir> wos-gift-codes`
+  (ignore `__pycache__`; `diff` on `SKILL.md` shows what is unpublished). Report the difference, then ask before
+  copying, committing and pushing (bump `version:` in the frontmatter; push with
+  `git -c credential.helper='!gh auth git-credential' push`).
 
 ## Risks
 
