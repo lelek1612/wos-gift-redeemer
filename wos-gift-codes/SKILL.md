@@ -1,7 +1,7 @@
 ---
 name: wos-gift-codes
 description: Auto-redeem Whiteout Survival gift codes on a quiet cron.
-version: 0.1.2
+version: 0.2.0
 author: lelek1612, Hermes Agent
 license: MIT
 platforms: [linux, macos]
@@ -13,7 +13,7 @@ metadata:
 
 # Whiteout Survival Gift Codes
 
-Redeems active gift codes for one Whiteout Survival account through the
+Redeems active gift codes for one or more Whiteout Survival accounts through the
 publisher's public gift-code endpoint. Needs only the in-game **Player ID** and
 **State** number: no password, no login, no browser. Pure Python stdlib. The
 recurring job runs with `no_agent`, so it costs zero LLM tokens and messages you
@@ -44,6 +44,25 @@ needs a login.
    `python3 <skill-dir>/scripts/redeemer.py --config ~/.config/wos-gift-redeemer/config.json --dry-run`
    Done when it prints the candidate code count, with no `wrong state` error.
 4. Tell the user about the risk (see Risks) before the first real run.
+
+## Multiple Accounts
+
+Add a `players` list to the config. A player without its own `state` inherits the top-level one; `name` is optional
+and only labels reports (without it the report shows `...` + the last 4 digits). The legacy `playerId` stays valid
+and is processed first.
+
+```json
+{"state": "<STATE>", "playerId": "<MAIN_ID>", "players": ["<ID2>", {"playerId": "<ID3>", "name": "Nick"}]}
+```
+
+- Codes are fetched once per run, then redeemed player by player (`--delay` between codes, `--player-delay`, 3 s,
+  between players). Each player has its own state file `state-<playerId>.json`; a code found dead (expired, claim
+  limit) for one player is skipped for the rest of the run.
+- A player that answers `wrong state` / `no such player` is abandoned for that run (the other players continue); a
+  network failure aborts the run. The cron report names the player in brackets once there is more than one.
+- `--json` output is `{"players": [{playerId, label, state, checked, redeemed, alreadyClaimed, failed}, ...]}`.
+- First run for a new player tries every code on the list; most answer `already claimed`, so it takes a minute.
+- Only add accounts the user owns or whose owners agreed: the risk under Risks multiplies per account.
 
 ## Run Once
 
@@ -121,7 +140,9 @@ attention, and it does not repeat the same alert every run.
   `git rev-parse HEAD` equals `git ls-remote origin main`, and `diff -rq <installed-skill-dir> wos-gift-codes`
   (ignore `__pycache__`; `diff` on `SKILL.md` shows what is unpublished). Report the difference, then ask before
   copying, committing and pushing (bump `version:` in the frontmatter; push with
-  `git -c credential.helper='!gh auth git-credential' push`).
+  `git -c credential.helper='!gh auth git-credential' push`). After the push, copy the repo's `SKILL.md` back over
+  the installed one so both carry the same `version:`, then verify with `git ls-remote origin main` = `git rev-parse HEAD`
+  and `diff -q` of the two SKILL.md files.
 
 ## Risks
 

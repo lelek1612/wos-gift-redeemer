@@ -10,6 +10,9 @@ sign = md5(<sorted key=value pairs joined by &> + shared client key).
 That is the whole mechanism; everything else here is hygiene (dedupe, state
 file, rate limits, readable exit codes).
 
+Several accounts: put {"state": "4351", "players": [{"playerId": "123", "name": "Nick"}, "456"]}
+in the config. Codes are fetched once per run and redeemed for each player.
+
 Usage:
     redeemer.py --player-id 12345678 --state 4351
     redeemer.py --player-id 12345678 --state 4351 --dry-run
@@ -40,6 +43,7 @@ CODES_API = "https://whiteoutsurvival.dev/api/gift-codes"
 CODES_SCRAPE = "https://www.wosrewards.com"
 
 DEFAULT_DELAY = 2.0      # seconds between two codes for the same player
+PLAYER_DELAY = 3.0       # seconds between two players
 MAX_ATTEMPTS = 3
 RATE_LIMIT_SLEEP = 60
 STATE_DIR = Path.home() / ".local" / "state" / "wos-gift-redeemer"
@@ -66,6 +70,8 @@ MESSAGES = {
     "SIGN ERROR": "signature rejected",
     "NOT LOGIN": "session rejected",
 }
+# Statuses that make every further code fail for this player: stop trying this run.
+PLAYER_FATAL = {"USER INFO ERROR", "ROLE NOT EXIST", "SIGN ERROR", "NOT LOGIN"}
 # Statuses worth another attempt in the same run.
 TRANSIENT = {"TIMEOUT RETRY"}
 
@@ -221,72 +227,150 @@ def save_state(path: Path, state: dict) -> None:
     path.write_text(json.dumps(state, indent=2, sort_keys=True))
 
 
+def build_players(config: dict, cli_player: str | None, cli_state: str | None) -> list[dict]:
+    """Merge --player-id/--state, top-level playerId/state and config["players"].
+
+    Config may hold the legacy single account (playerId + state), a list
+    "players" of {"playerId", "state"?, "name"?} objects or bare ID strings, or
+    both. A player without its own state inherits the top-level "state".
+    Duplicates are dropped; order is preserved (legacy account first).
+    """
+    default_state = str(cli_state or config.get("state") or "").strip()
+    raw: list = []
+    primary = str(cli_player or config.get("playerId") or "").strip()
+    if primary:
+        raw.append({"playerId": primary, "state": default_state, "name": config.get("name", "")})
+    raw.extend(config.get("players") or [])
+    players: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            entry = {"playerId": entry}
+        pid = str(entry.get("playerId") or entry.get("id") or "").strip()
+        state = str(entry.get("state") or default_state).strip()
+        if not pid.isdigit() or not state.isdigit():
+            raise ValueError(f"bad player entry (need digit-only playerId and state): {pid or entry!r}")
+        if pid in seen:
+            continue
+        seen.add(pid)
+        players.append({"playerId": pid, "state": state, "name": str(entry.get("name") or "").strip()})
+    return players
+
+
+def label(player: dict) -> str:
+    """Short human label for logs and reports: nickname, else the last 4 digits."""
+    return player.get("name") or f"...{player['playerId'][-4:]}"
+
+
+def state_path_for(player: dict, config: dict, total: int) -> Path:
+    """One state file per player; a custom "stateFile" only applies to a single-player setup."""
+    if config.get("stateFile") and total == 1:
+        return Path(config["stateFile"])
+    return STATE_DIR / f"state-{player['playerId']}.json"
+
+
+def run_player(player: dict, codes: list[str], dead: set[str], state_path: Path, delay: float) -> dict:
+    """Redeem `codes` for one player. `dead` is shared across players and updated in place."""
+    pid, state = player["playerId"], player["state"]
+    saved = load_state(state_path)
+    claimed = set(saved.get("claimed", {}).get(pid, []))
+    dead.update(saved.get("dead", []))
+    todo = [c for c in codes if c not in claimed and c not in dead]
+    log(f"[{label(player)}] {len(todo)} candidate code(s) (state {state})")
+
+    results: dict[str, str] = {}
+    for index, code in enumerate(todo, 1):
+        status = redeem(pid, state, code)
+        results[code] = status
+        log(f"[{label(player)}] [{index}/{len(todo)}] {code}: {MESSAGES.get(status, status)}")
+        if status in SUCCESS or status in ALREADY:
+            claimed.add(code)
+        elif status in FATAL:
+            dead.add(code)
+        if status in PLAYER_FATAL | {"NETWORK ERROR"}:
+            break  # every further code would fail the same way
+        if index < len(todo):
+            time.sleep(delay)
+
+    saved.setdefault("claimed", {})[pid] = sorted(claimed)
+    saved["dead"] = sorted(dead)
+    saved["lastRun"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    save_state(state_path, saved)
+    return {
+        "playerId": pid,
+        "name": player.get("name", ""),
+        "label": label(player),
+        "state": state,
+        "checked": len(todo),
+        "redeemed": sorted(c for c, s in results.items() if s in SUCCESS),
+        "alreadyClaimed": sorted(c for c, s in results.items() if s in ALREADY),
+        "failed": {c: MESSAGES.get(s, s) for c, s in results.items() if s not in SUCCESS | ALREADY},
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--player-id", help="in-game Player ID (digits under your name)")
     parser.add_argument("--state", help="State number your city is in (required by the API)")
-    parser.add_argument("--config", type=Path, help="JSON file with playerId/state/stateFile")
+    parser.add_argument("--config", type=Path, help="JSON file with playerId/state and/or a players list")
     parser.add_argument("--codes-file", type=Path, help="extra codes, one per line")
     parser.add_argument("--retry-dead", action="store_true", help="retry codes previously marked dead")
     parser.add_argument("--dry-run", action="store_true", help="fetch and print, redeem nothing")
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help="seconds between codes")
+    parser.add_argument("--player-delay", type=float, default=PLAYER_DELAY, help="seconds between players")
     parser.add_argument("--json", action="store_true", help="machine-readable summary on stdout")
     args = parser.parse_args(argv)
 
     config: dict = {}
     if args.config:
         config = json.loads(args.config.read_text())
-    player_id = str(args.player_id or config.get("playerId") or "").strip()
-    state = str(args.state or config.get("state") or "").strip()
-    if not player_id.isdigit() or not state.isdigit():
-        parser.error("--player-id and --state are required (digits only)")
+    try:
+        players = build_players(config, args.player_id, args.state)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not players:
+        parser.error("no players: give --player-id and --state, or a config with playerId/state or players")
 
-    state_path = Path(config.get("stateFile") or STATE_DIR / f"state-{player_id}.json")
-    saved = load_state(state_path)
-    claimed = set(saved.get("claimed", {}).get(player_id, []))
-    dead = set(saved.get("dead", [])) if not args.retry_dead else set()
-
-    codes = [c for c in collect_codes(args.codes_file) if c not in claimed and c not in dead]
-    log(f"{len(codes)} candidate code(s) for player {player_id} (state {state})")
+    codes = collect_codes(args.codes_file)
 
     if args.dry_run:
-        for code in codes:
-            print(code)
+        for player in players:
+            state_path = state_path_for(player, config, len(players))
+            saved = load_state(state_path)
+            claimed = set(saved.get("claimed", {}).get(player["playerId"], []))
+            dead = set(saved.get("dead", [])) if not args.retry_dead else set()
+            todo = [c for c in codes if c not in claimed and c not in dead]
+            log(f"[{label(player)}] {len(todo)} candidate code(s) (state {player['state']})")
+            for code in todo:
+                print(code if len(players) == 1 else f"{label(player)}\t{code}")
         return 0
 
-    results: dict[str, str] = {}
-    for index, code in enumerate(codes, 1):
-        status = redeem(player_id, state, code)
-        results[code] = status
-        label = MESSAGES.get(status, status)
-        log(f"[{index}/{len(codes)}] {code}: {label}")
-        if status in SUCCESS or status in ALREADY:
-            claimed.add(code)
-        elif status in FATAL:
-            dead.add(code)
-        if index < len(codes):
-            time.sleep(args.delay)
+    dead: set[str] = set()
+    summaries: list[dict] = []
+    for index, player in enumerate(players):
+        state_path = state_path_for(player, config, len(players))
+        if args.retry_dead:
+            # Ignore remembered dead codes for this run, but still learn new ones.
+            saved = load_state(state_path)
+            saved["dead"] = []
+            save_state(state_path, saved)
+        summary = run_player(player, codes, dead, state_path, args.delay)
+        summaries.append(summary)
+        if "NETWORK ERROR" in summary["failed"].values():
+            log("network down, skipping the remaining players")
+            break
+        if index < len(players) - 1:
+            time.sleep(args.player_delay)
 
-    saved.setdefault("claimed", {})[player_id] = sorted(claimed)
-    saved["dead"] = sorted(dead)
-    saved["lastRun"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    save_state(state_path, saved)
-
-    summary = {
-        "playerId": player_id,
-        "state": state,
-        "checked": len(codes),
-        "redeemed": sorted(c for c, s in results.items() if s in SUCCESS),
-        "alreadyClaimed": sorted(c for c, s in results.items() if s in ALREADY),
-        "failed": {c: MESSAGES.get(s, s) for c, s in results.items() if s not in SUCCESS | ALREADY},
-    }
+    result = {"players": summaries}
     if args.json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(result, indent=2))
     else:
-        log(
-            f"done: {len(summary['redeemed'])} redeemed, "
-            f"{len(summary['alreadyClaimed'])} already, {len(summary['failed'])} failed/expired"
-        )
+        for s in summaries:
+            log(
+                f"[{s['label']}] done: {len(s['redeemed'])} redeemed, "
+                f"{len(s['alreadyClaimed'])} already, {len(s['failed'])} failed/expired"
+            )
     return 0
 
 

@@ -8,7 +8,7 @@ Empty stdout = nothing is sent. It speaks up only when:
     network down, missing config). The same alert is not repeated every run.
 
 Config:  $WOS_CONFIG or ~/.config/wos-gift-redeemer/config.json
-         ({"playerId": "...", "state": "..."})
+         ({"state": "...", "playerId": "...", "players": [{"playerId": "...", "name": "..."}, "..."]})
 Locates redeemer.py via $WOS_REDEEMER, next to this file, or inside the
 Hermes skills tree (<hermes-home>/skills/**/wos-gift-codes/scripts/).
 """
@@ -87,14 +87,25 @@ def main() -> int:
         emit(f"⚠️ WoS gift codes: no summary (exit {run.returncode}).\n{tail}")
         return 0
 
-    redeemed = summary.get("redeemed") or []
-    failed = summary.get("failed") or {}
-    attention = {c: r for c, r in failed.items() if r in ATTENTION}
+    # New format: {"players": [...]}; legacy single-account summary is wrapped.
+    players = summary.get("players") if "players" in summary else [summary]
+    multi = len(players) > 1
 
-    if redeemed:
-        print("🎁 WoS: redeemed codes: " + ", ".join(redeemed))
+    redeemed_parts: list[str] = []
+    attention: list[str] = []
+    for item in players:
+        who = item.get("label") or ""
+        redeemed = item.get("redeemed") or []
+        if redeemed:
+            redeemed_parts.append((f"{who}: " if multi and who else "") + ", ".join(redeemed))
+        bad = {c: r for c, r in (item.get("failed") or {}).items() if r in ATTENTION}
+        for code, reason in bad.items():
+            attention.append((f"[{who}] " if multi and who else "") + f"{code}: {reason}")
+
+    if redeemed_parts:
+        print("🎁 WoS: redeemed codes: " + " | ".join(redeemed_parts))
     if attention:
-        emit("⚠️ WoS gift codes need attention: " + "; ".join(f"{c}: {r}" for c, r in attention.items()))
+        emit("⚠️ WoS gift codes need attention: " + "; ".join(attention))
     else:
         clear_alert()
     return 0

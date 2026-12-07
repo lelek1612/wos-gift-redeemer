@@ -44,6 +44,16 @@ python3 wos-gift-codes/scripts/redeemer.py --config config.json --json
 { "playerId": "12345678", "state": "1234" }
 ```
 
+Several accounts (a player without its own `state` inherits the top-level one,
+`name` only labels the reports):
+
+```json
+{ "state": "1234", "players": ["12345678", { "playerId": "87654321", "name": "Nick" }] }
+```
+
+Codes are fetched once per run and redeemed player by player, each with its own
+state file. Only add accounts you own or whose owners agreed.
+
 Plain cron, hourly:
 
 ```cron

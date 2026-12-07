@@ -61,5 +61,54 @@ class Dedupe(unittest.TestCase):
             redeemer.fetch_codes_from_api, redeemer.fetch_codes_from_scrape = original_api, original_scrape
 
 
+class Players(unittest.TestCase):
+    def test_legacy_single_account(self):
+        players = redeemer.build_players({"playerId": "111", "state": "4351"}, None, None)
+        self.assertEqual([p["playerId"] for p in players], ["111"])
+
+    def test_list_inherits_state_and_dedupes(self):
+        config = {
+            "playerId": "111",
+            "state": "4351",
+            "players": ["222", {"playerId": "333", "name": "Nick"}, {"playerId": "444", "state": "999"}, "111"],
+        }
+        players = redeemer.build_players(config, None, None)
+        self.assertEqual([p["playerId"] for p in players], ["111", "222", "333", "444"])
+        self.assertEqual([p["state"] for p in players], ["4351", "4351", "4351", "999"])
+        self.assertEqual(redeemer.label(players[2]), "Nick")
+        self.assertEqual(redeemer.label(players[1]), "...222")
+
+    def test_bad_id_rejected(self):
+        with self.assertRaises(ValueError):
+            redeemer.build_players({"state": "1", "players": ["12a"]}, None, None)
+        with self.assertRaises(ValueError):
+            redeemer.build_players({"players": ["123"]}, None, None)  # no state anywhere
+
+    def test_run_players_shares_dead_codes_and_stops_on_wrong_state(self):
+        import tempfile
+        calls = []
+        original, original_sleep = redeemer.redeem, redeemer.time.sleep
+        def fake(pid, state, code):
+            calls.append((pid, code))
+            if pid == "222":
+                return "USER INFO ERROR"
+            return {"AAA": "SUCCESS", "BBB": "USED"}[code]
+        redeemer.redeem, redeemer.time.sleep = fake, lambda *_: None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dead: set = set()
+                a = redeemer.run_player({"playerId": "111", "state": "1", "name": ""}, ["AAA", "BBB"], dead, Path(tmp) / "a.json", 0)
+                b = redeemer.run_player({"playerId": "222", "state": "1", "name": ""}, ["AAA", "BBB"], dead, Path(tmp) / "b.json", 0)
+                c = redeemer.run_player({"playerId": "333", "state": "1", "name": ""}, ["AAA", "BBB"], dead, Path(tmp) / "c.json", 0)
+        finally:
+            redeemer.redeem, redeemer.time.sleep = original, original_sleep
+        self.assertEqual(a["redeemed"], ["AAA"])
+        self.assertEqual(dead, {"BBB"})
+        self.assertEqual(b["checked"], 1)  # BBB already dead, so only AAA tried, then stop
+        self.assertEqual(b["failed"], {"AAA": "wrong state for this player ID"})
+        self.assertEqual(c["redeemed"], ["AAA"])
+        self.assertNotIn(("333", "BBB"), calls)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
